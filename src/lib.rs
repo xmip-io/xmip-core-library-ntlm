@@ -20,9 +20,10 @@
 //! read the CHALLENGE's nonce and the MIC by offset, and the SMB transport
 //! wrote and read a counted-field simplification of all three that no
 //! other NTLM speaker would have understood. What a message proves — the
-//! `NTLMv2` hash checked, the MIC's HMAC, whether a user is enough to claim
-//! by — is the gate's, not this crate's; the `NTLMv2` response itself, which
-//! a client computes and a server computes again, is [`response`]'s.
+//! `NTLMv2` hash checked, the MIC compared, whether a user is enough to
+//! claim by — is the gate's, not this crate's; the `NTLMv2` arithmetic
+//! itself — the response, the session base key and the MIC — which a
+//! client computes and a server computes again, is [`response`]'s.
 //!
 //! A capability turns an [`NtlmError`] into its own error with `From`, so a
 //! technology writes `?` and the reason travels unchanged.

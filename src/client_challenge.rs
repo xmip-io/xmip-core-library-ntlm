@@ -9,7 +9,10 @@
 //! client's challenge, eight bytes; four reserved bytes; and then a list of
 //! attribute and value pairs (2.2.2.1), each an identifier and a length,
 //! two bytes each and little-endian, and that many bytes of value, ending
-//! at `MsvAvEOL`. `MsvAvTargetName`, 0x0009, is the service principal name
+//! at `MsvAvEOL`; four zero bytes close it. A client copies the server's
+//! pairs from its CHALLENGE's target information, `MsvAvTimestamp`, 0x0007,
+//! the server's time, among them, and adds its own. `MsvAvTargetName`,
+//! 0x0009, is the service principal name
 //! of the target server, UTF-16 and not null-terminated. `MsvAvFlags`,
 //! 0x0006, carries a bit, 0x4, that says the client took that name from an
 //! untrusted source, which section 3.2.5.1.2 has a server treat as no name
@@ -26,6 +29,7 @@ const FIXED: usize = 28;
 const TIMESTAMP: usize = 8;
 const END_OF_LIST: u16 = 0x0000;
 const FLAGS: u16 = 0x0006;
+const TIMESTAMP_PAIR: u16 = 0x0007;
 const TARGET_NAME: u16 = 0x0009;
 const CHANNEL_BINDINGS: u16 = 0x000A;
 const HAS_INTEGRITY: u32 = 0x0000_0002;
@@ -131,11 +135,77 @@ impl ClientChallenge {
         blob.len() >= FIXED && blob[..2] == [1, 1]
     }
 
-    /// The blob a client writes, with `client_nonce` as its challenge: the
-    /// flags where either is set, the target and the channel where there is
-    /// one, and the end of the list.
+    /// The blob a client writes, with `client_nonce` as its challenge, and
+    /// no pair of the server's: what [`ClientChallenge::to_blob_over`]
+    /// writes over target information that is empty.
     #[must_use]
     pub fn to_blob(&self, client_nonce: [u8; 8]) -> Vec<u8> {
+        self.written(client_nonce, &[])
+    }
+
+    /// The blob a client writes answering a CHALLENGE whose target
+    /// information is `target_info`, with `client_nonce` as its challenge
+    /// ([MS-NLMP] 3.1.5.1.2 and 3.3.2's `temp`): the server's pairs in its
+    /// order, its time among them, less those the client says itself —
+    /// flags, target name, channel; then the client's flags where either is
+    /// set, its target and its channel where there is one; the end of the
+    /// list; and the four zero bytes `temp` closes with.
+    ///
+    /// # Errors
+    ///
+    /// Where a pair of the server's runs past the end of its list.
+    pub fn to_blob_over(&self, client_nonce: [u8; 8], target_info: &[u8]) -> Result<Vec<u8>> {
+        let mut kept = Vec::new();
+        let mut rest = target_info;
+        for _ in 0..MOST_PAIRS {
+            let Some((id, value, after)) = pair(rest)? else {
+                break;
+            };
+            match id {
+                END_OF_LIST => break,
+                FLAGS | TARGET_NAME | CHANNEL_BINDINGS => {}
+                _ => kept.push((id, value)),
+            }
+            rest = after;
+        }
+        Ok(self.written(client_nonce, &kept))
+    }
+
+    /// The server's time, `MsvAvTimestamp`, among the pairs of its
+    /// `target_info`: a `FILETIME`, as [`ClientChallenge::timestamp`]
+    /// counts. A client whose server says one makes its response at that
+    /// time and writes a MIC (3.1.5.1.2). `None` where it says none.
+    ///
+    /// # Errors
+    ///
+    /// Where a pair runs past the end of the list, or the time is not
+    /// eight bytes.
+    pub fn server_time(target_info: &[u8]) -> Result<Option<u64>> {
+        let mut rest = target_info;
+        for _ in 0..MOST_PAIRS {
+            let Some((id, value, after)) = pair(rest)? else {
+                break;
+            };
+            match id {
+                END_OF_LIST => break,
+                TIMESTAMP_PAIR => {
+                    let ticks = <[u8; 8]>::try_from(value).map_err(|_| {
+                        NtlmError::new(format!(
+                            "the server's MsvAvTimestamp is {} bytes, not eight",
+                            value.len()
+                        ))
+                    })?;
+                    return Ok(Some(u64::from_le_bytes(ticks)));
+                }
+                _ => rest = after,
+            }
+        }
+        Ok(None)
+    }
+
+    /// The blob: the fixed part, the server's `pairs` kept, the client's
+    /// own, the end of the list and `Z(4)`.
+    fn written(&self, client_nonce: [u8; 8], pairs: &[(u16, &[u8])]) -> Vec<u8> {
         let mut blob = vec![1, 1, 0, 0, 0, 0, 0, 0];
         blob.extend_from_slice(&self.timestamp.to_le_bytes());
         blob.extend_from_slice(&client_nonce);
@@ -148,6 +218,9 @@ impl ClientChallenge {
             blob.extend_from_slice(&value[..usize::from(length)]);
         };
 
+        for (id, value) in pairs {
+            push(*id, value);
+        }
         let flags = if self.integrity { HAS_INTEGRITY } else { 0 }
             | if self.untrusted { UNTRUSTED_SOURCE } else { 0 };
         if flags != 0 {
@@ -160,6 +233,7 @@ impl ClientChallenge {
             push(CHANNEL_BINDINGS, channel);
         }
         push(END_OF_LIST, &[]);
+        blob.extend_from_slice(&[0; 4]);
         blob
     }
 
@@ -288,6 +362,75 @@ mod tests {
             .expect("read")
             .expect("NTLMv2");
         assert_eq!(read.target, None);
+    }
+
+    /// MS-NLMP 4.2.4.1.3's server pairs: `MsvAvNbDomainName` "Domain",
+    /// `MsvAvNbComputerName` "Server", and the end of the list.
+    fn server_pairs() -> Vec<u8> {
+        let mut pairs = vec![0x02, 0x00, 0x0c, 0x00];
+        pairs.extend(codec::utf16::encode("Domain"));
+        pairs.extend([0x01, 0x00, 0x0c, 0x00]);
+        pairs.extend(codec::utf16::encode("Server"));
+        pairs.extend([0, 0, 0, 0]);
+        pairs
+    }
+
+    #[test]
+    fn a_blob_over_the_servers_pairs_is_ms_nlmp_4_2_4s_temp_and_proves_as_it_does() {
+        use crate::response::tests::{CLIENT, SERVER};
+        use crate::response::{nt_hash, proof, response_key};
+
+        let at_zero = ClientChallenge::default();
+        let blob = at_zero
+            .to_blob_over(CLIENT, &server_pairs())
+            .expect("pairs");
+
+        let mut temp = vec![1, 1, 0, 0, 0, 0, 0, 0];
+        temp.extend([0; 8]);
+        temp.extend(CLIENT);
+        temp.extend([0; 4]);
+        temp.extend(server_pairs());
+        temp.extend([0; 4]);
+        assert_eq!(blob, temp);
+        let key = response_key(&nt_hash("Password"), "User", "Domain");
+        assert_eq!(
+            codec::hex::encode(&proof(&key, &SERVER, &blob)),
+            "68cd0ab851e51c96aabc927bebef6a1c"
+        );
+    }
+
+    #[test]
+    fn the_servers_time_is_read_and_its_own_word_on_flags_target_and_channel_is_the_clients() {
+        let mut pairs = vec![0x07, 0x00, 0x08, 0x00];
+        pairs.extend(7_u64.to_le_bytes());
+        pairs.extend([0x06, 0x00, 0x04, 0x00, 0x04, 0, 0, 0]);
+        pairs.extend([0x09, 0x00, 0x02, 0x00, b'X', 0]);
+        pairs.extend(server_pairs());
+        assert_eq!(ClientChallenge::server_time(&pairs).expect("read"), Some(7));
+        assert_eq!(
+            ClientChallenge::server_time(&server_pairs()).expect("read"),
+            None
+        );
+
+        let written = made(None, false, true)
+            .to_blob_over(NONCE, &pairs)
+            .expect("pairs");
+        let read = ClientChallenge::read(&written)
+            .expect("read")
+            .expect("NTLMv2");
+        assert!(
+            read.integrity && !read.untrusted,
+            "the client's flags alone"
+        );
+        assert_eq!(read.target, None, "the server names no target for it");
+        assert_eq!(
+            ClientChallenge::server_time(&written[FIXED..]).expect("kept"),
+            Some(7)
+        );
+
+        let short = [0x07, 0x00, 0x04, 0x00, 1, 2, 3, 4];
+        let failure = ClientChallenge::server_time(&short).expect_err("four bytes");
+        assert!(failure.message.contains("not eight"), "{failure}");
     }
 
     #[test]

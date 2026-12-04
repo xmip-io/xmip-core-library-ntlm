@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository = "https://github.com/xmip-io/xmip-core-library-ntlm"
-description = "The NTLM message layout for Xmip: NEGOTIATE, CHALLENGE and AUTHENTICATE, read and written; and the NTLMv2 response, computed once."
+description = "The NTLM message layout for Xmip: NEGOTIATE, CHALLENGE and AUTHENTICATE, read and written; and the NTLMv2 arithmetic — the response, the session key and the MIC — computed once for both directions."
 publish.workspace = true
 
 [lib]
@@ -14,9 +14,9 @@ path = "src/lib.rs"
 # The estate's encoding primitives: UTF-16, which NTLM writes its names in,
 # and the FILETIME its timestamp counts (codec::filetime).
 codec = { workspace = true }
-# The NTLMv2 response (MS-NLMP 3.3.2, `response`): the NT hash is MD4 of the
-# password, and the response HMAC-MD5 twice over, the HMAC the estate's
-# (codec::digest::hmac_by).
+# The NTLMv2 arithmetic (MS-NLMP 3.3.2 and 3.1.5.1.2, `response`): the NT
+# hash is MD4 of the password, and the response, the session base key and
+# the MIC HMAC-MD5, the HMAC the estate's (codec::digest::hmac_by).
 md4 = "0.11"
 md-5 = "0.11"
 
