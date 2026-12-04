@@ -3,7 +3,7 @@ name = "xmip-core-library-ntlm"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-repository = "https://github.com/IlleNilsson/xmip-core-library-ntlm"
+repository = "https://github.com/xmip-io/xmip-core-library-ntlm"
 description = "The NTLM message layout for Xmip: NEGOTIATE, CHALLENGE and AUTHENTICATE, read and written; and the NTLMv2 response, computed once."
 publish.workspace = true
 
